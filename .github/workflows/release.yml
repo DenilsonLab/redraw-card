@@ -21,9 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The oldest Ubuntu available, so the program also starts on older systems.
-          - { name: linux-x64, os: ubuntu-22.04 }
-          - { name: linux-arm64, os: ubuntu-22.04-arm }
+          # Blood needs Clang 16 or later, and Ubuntu 22.04 has 15.
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
           - { name: macos-arm64, os: macos-latest }
           - { name: windows-x64, os: windows-latest }
     runs-on: ${{ matrix.os }}

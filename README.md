@@ -14,7 +14,40 @@ It is written in [Blood](https://blood-lang.org), and paints with [Redraw](https
 
 ## Install
 
-There are no ready-made downloads yet, so you build it. You need [Blood](https://blood-lang.org) 0.0.26 and Clang:
+Download the file for your system and unzip it. There is nothing else to install: the fonts are inside the program.
+
+| System | Download |
+|---|---|
+| Linux, Intel/AMD | [`linux-x64.tar.gz`](https://github.com/DenilsonLab/redraw-card/releases/latest/download/redraw-card-linux-x64.tar.gz) |
+| Linux, ARM | [`linux-arm64.tar.gz`](https://github.com/DenilsonLab/redraw-card/releases/latest/download/redraw-card-linux-arm64.tar.gz) |
+| Mac with Apple chip (M1 or later) | [`macos-arm64.tar.gz`](https://github.com/DenilsonLab/redraw-card/releases/latest/download/redraw-card-macos-arm64.tar.gz) |
+| Windows | [`windows-x64.zip`](https://github.com/DenilsonLab/redraw-card/releases/latest/download/redraw-card-windows-x64.zip) |
+
+On Linux or Mac you can do it from the terminal. This is for Linux with Intel or AMD; for the others, change `linux-x64`:
+
+```bash
+curl -L https://github.com/DenilsonLab/redraw-card/releases/latest/download/redraw-card-linux-x64.tar.gz | tar xz
+```
+
+```bash
+./redraw-card/redraw-card --title "It works" --out card.png
+```
+
+On Windows, open a terminal in the unzipped folder:
+
+```powershell
+.\redraw-card.exe --title "It works" --out card.png
+```
+
+To call it just `redraw-card`, as in the examples below, move the program to a folder in your `PATH`.
+
+**If your system blocks it:** the program isn't signed, so Windows or macOS may warn you when you download it with the browser. On Windows, choose "More info" and then "Run anyway". On a Mac, run `xattr -d com.apple.quarantine redraw-card/redraw-card`, or download it with `curl`. To check that a file is the original, compare it with `SHA256SUMS.txt` on the [release page](https://github.com/DenilsonLab/redraw-card/releases/latest).
+
+Each download is [built and tested by GitHub](.github/workflows/release.yml) from this code. The Linux ones need glibc 2.34 or later, as in Ubuntu 22.04 or Debian 12; Alpine is not supported. There is no download for Macs with Intel.
+
+### Build it yourself
+
+You need [Blood](https://blood-lang.org) 0.0.26 and Clang 16 or later:
 
 ```bash
 git clone https://github.com/DenilsonLab/redraw-card.git
@@ -28,7 +61,7 @@ cd redraw-card
 ./build.sh
 ```
 
-The program is `build/redraw-card`. Copy it anywhere: the fonts are inside it. I have only built it on Linux x86-64. By default Blood uses AVX2, which most PCs of the last ten years have; for the rest, build with `BLOOD_CPU=generic ./build.sh`.
+The program is `build/redraw-card`. By default Blood uses AVX2, which most PCs of the last ten years have; for the rest, build with `BLOOD_CPU=generic ./build.sh`, as the downloads are.
 
 ## Use it
 
