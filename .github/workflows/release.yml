@@ -102,4 +102,7 @@ jobs:
           rm try-*.png
           sha256sum redraw-card-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "redraw-card ${GITHUB_REF_NAME#v}" --generate-notes
+          # A release made on the website already exists, and only lacks the files.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "redraw-card ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" * --clobber
