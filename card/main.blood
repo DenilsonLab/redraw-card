@@ -1,0 +1,108 @@
+/// The command: reads the options and the files, and saves the card.
+namespace card
+
+const VERSION: str = "0.1.0"
+
+/// Makes the picture that appears when a link is shared.
+@derive(cli.Command)
+pub struct Options {
+    @cli.Command(short: "t", help: "Title of the card. It gets smaller if it is long")
+    title: str,
+    @cli.Command(short: "s", help: "Text under the title, up to two lines", default: "")
+    subtitle: str,
+    @cli.Command(help: "Name or address of the site, next to the logo", default: "")
+    site: str,
+    @cli.Command(help: "Logo: PNG, JPEG, WebP, GIF or BMP")
+    logo: Option<str>,
+    @cli.Command(help: "Photo that fills the card, darkened under the text")
+    photo: Option<str>,
+    @cli.Command(short: "b", help: "Background color, as #rgb or #rrggbb", default: "#14161f")
+    background: str,
+    @cli.Command(short: "a", help: "Color of the bar at the bottom", default: "#e5484d")
+    accent: str,
+    @cli.Command(help: "Text color. Without it, white or dark, whichever reads better")
+    text: Option<str>,
+    @cli.Command(help: "Another font for the title and the site: a .ttf file")
+    title_font: Option<str>,
+    @cli.Command(help: "Another font for the subtitle: a .ttf file")
+    body_font: Option<str>,
+    @cli.Command(help: "Width in pixels, from 200 to 4096", default: "1200")
+    width: u32,
+    @cli.Command(help: "Height in pixels, from 200 to 4096", default: "630")
+    height: u32,
+    @cli.Command(short: "o", help: "Where to save the PNG", default: "card.png")
+    out: str,
+}
+
+/// What went wrong, in words for the person who ran the command.
+pub struct Problem { message: str }
+
+/// Reads a color like #fff or #1a2b3c. The # may be left out, since shells treat it as a comment.
+pub fn color(text: str) -> u32 fails { Problem } {
+    let digits = if text.starts_with("#") { text[1..text.len()].clone() } else { text.clone() }
+    let wrong = "\"$text\" is not a color: use #rgb or #rrggbb"
+    for b in std.bytes.of_str(digits) {
+        let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !hex { fail Problem { message: wrong } }
+    }
+    if digits.len() != 3 && digits.len() != 6 { fail Problem { message: wrong } }
+    let v = try { std.num.parse_u64_radix(digits, 16)?.to_u32() } catch { _ => fail Problem { message: wrong } }
+    if digits.len() == 3 { redraw.rgb((v >> 8) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17) } else {
+        redraw.rgb(v >> 16, (v >> 8) & 255, v & 255)
+    }
+}
+
+fn load(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    try { std.sys.Fs.read(path)? } catch { _ => fail Problem { message: "could not read $path" } }
+}
+
+fn load_picture(path: Option<str>) -> Option<image.Image> needs { std.sys.Fs } fails { Problem } {
+    let .Some(p) = path else { return .None }
+    let bytes = load(p)?
+    try { .Some(image.decode(bytes, image.Caps.default())?) } catch {
+        _ => fail Problem { message: "$p is not a picture this command can read (PNG, JPEG, WebP, GIF or BMP)" }
+    }
+}
+
+fn load_font(path: Option<str>, included: [u8]) -> card.font.Font needs { std.sys.Fs } fails { Problem } {
+    let .Some(p) = path else {
+        return try { card.font.Font.open(included.to_vec())? } catch { _ => fail Problem { message: "the included font is damaged" } }
+    }
+    let bytes = load(p)?
+    try { card.font.Font.open(bytes)? } catch { _ => fail Problem { message: "$p is not a TrueType font (.ttf)" } }
+}
+
+/// Makes the card that the options describe and saves it.
+pub fn make(o: Options) needs { std.sys.Fs } fails { Problem } {
+    if o.width < 200 || o.width > 4096 || o.height < 200 || o.height > 4096 {
+        fail Problem { message: "width and height go from 200 to 4096 pixels" }
+    }
+    let text: Option<u32> = .None
+    if o.text is .Some(t) { text = .Some(color(t)?) }
+    let c = Card {
+        title: o.title.clone(), subtitle: o.subtitle.clone(), site: o.site.clone()
+        background: color(o.background)?, accent: color(o.accent)?, text: text
+        logo: load_picture(o.logo)?, photo: load_picture(o.photo)?, w: o.width, h: o.height
+    }
+    let fonts = Fonts {
+        regular: load_font(o.body_font, card.fonts.REGULAR)?
+        bold: load_font(o.title_font, card.fonts.BOLD)?
+    }
+    let png = try { to_png(render(c, fonts)?, c.w, c.h)? } catch {
+        std.Malformed { .. } => fail Problem { message: "the font is damaged" },
+        _ => fail Problem { message: "a picture could not be resized" },
+    }
+    // Saved whole or not at all, so nobody finds half a picture.
+    try { std.sys.Fs.write_atomic(o.out, png)? } catch { _ => fail Problem { message: "could not save ${o.out}" } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let o = cli.parse_versioned<Options>("redraw-card", VERSION, std.os.args())?
+        make(o)?
+        0
+    } catch {
+        Problem { message } => { std.sys.Stdio.eprintln("redraw-card: $message"); 1 },
+        u => cli.report(u),
+    }
+}

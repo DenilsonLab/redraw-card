@@ -1,0 +1,120 @@
+/// Fills shapes with smooth edges. Each pixel gets exactly the share of it that the shape covers.
+namespace card.path
+
+@derive(Copy)
+struct Line { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+pub struct Path { lines: Vec<Line> }
+
+pub fn Path.new() -> Path { Path { lines: [] } }
+
+pub fn Path.line(mut p: Path, x0: f32, y0: f32, x1: f32, y1: f32) {
+    // A flat line covers nothing by itself.
+    if y0 != y1 { p.lines.push(Line { x0: x0, y0: y0, x1: x1, y1: y1 }) }
+}
+
+/// A quadratic curve, as enough short lines to be within a tenth of a pixel.
+pub fn Path.curve(mut p: Path, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    let off = std.f32.abs(x0 - cx * 2.0 + x1) + std.f32.abs(y0 - cy * 2.0 + y1)
+    let count = std.num.clamp(std.f32.ceil(std.f32.sqrt(off * 2.5)).to_i64(), 1, 64)
+    let x = x0
+    let y = y0
+    for i: i64 in 1..count + 1 {
+        let t = i.to_f32() / count.to_f32()
+        let u = 1.0 - t
+        let nx = u * u * x0 + 2.0 * u * t * cx + t * t * x1
+        let ny = u * u * y0 + 2.0 * u * t * cy + t * t * y1
+        p.line(x, y, nx, ny)
+        x = nx
+        y = ny
+    }
+}
+
+/// Larger shapes than this only come from damaged fonts.
+const LARGEST: f32 = 20000.0
+
+/// Paints the inside of the path. Parts outside the canvas are ignored.
+pub fn Path.fill(p: Path, mut px: [u32], s: redraw.Size, color: u32) {
+    if p.lines.is_empty() { return }
+    let left = p.lines[0].x0
+    let right = left
+    let top = p.lines[0].y0
+    let bottom = top
+    for l in p.lines {
+        left = std.num.min(left, std.num.min(l.x0, l.x1))
+        right = std.num.max(right, std.num.max(l.x0, l.x1))
+        top = std.num.min(top, std.num.min(l.y0, l.y1))
+        bottom = std.num.max(bottom, std.num.max(l.y0, l.y1))
+    }
+    if !(right - left < LARGEST && bottom - top < 2000.0) { return }
+    let ox = std.f32.floor(left)
+    let oy = std.f32.floor(top)
+    let w = (right - ox).to_u64() + 3
+    let h = (bottom - oy).to_u64() + 2
+    // Each cell holds how much the coverage changes there, so a running sum along the row gives it.
+    let change: Vec<f32> = Vec.filled(w * h, 0.0)
+    for l in p.lines { mark(mut change, w, h, l.x0 - ox, l.y0 - oy, l.x1 - ox, l.y1 - oy) }
+    let red = color & 255
+    let green = (color >> 8) & 255
+    let blue = (color >> 16) & 255
+    let strength = (color >> 24).to_f32()
+    for row: u64 in 0..h {
+        let sum: f32 = 0.0
+        for col: u64 in 0..w {
+            sum += change[row * w + col]
+            let alpha = (std.num.min(std.f32.abs(sum), 1.0) * strength + 0.5).to_u32()
+            if alpha > 0 {
+                redraw.pixel(mut px, s, ox.to_i64() + col.to_i64(), oy.to_i64() + row.to_i64(), redraw.rgba(red, green, blue, alpha))
+            }
+        }
+    }
+}
+
+/// Adds one line: in every row it crosses, the area to its right.
+fn mark(mut change: [f32], w: u64, h: u64, ax: f32, ay: f32, bx: f32, by: f32) {
+    let down = ay < by
+    let sign: f32 = if down { 1.0 } else { -1.0 }
+    let x0 = if down { ax } else { bx }
+    let y0 = if down { ay } else { by }
+    let x1 = if down { bx } else { ax }
+    let y1 = if down { by } else { ay }
+    let slope = (x1 - x0) / (y1 - y0)
+    let x = x0
+    let y = y0
+    let row = y0.to_u64()
+    while y < y1 && row < h {
+        let next_y = std.num.min((row + 1).to_f32(), y1)
+        let next_x = x + slope * (next_y - y)
+        let share = (next_y - y) * sign
+        spread(mut change, row * w, std.num.min(x, next_x), std.num.max(x, next_x), share)
+        x = next_x
+        y = next_y
+        row += 1
+    }
+}
+
+/// Splits `share` between the pixels from x0 to x1, by how much of each lies right of the line.
+fn spread(mut change: [f32], row: u64, x0: f32, x1: f32, share: f32) {
+    let first = std.num.max(x0, 0.0).to_u64()
+    let last = std.num.max(x1, 0.0).to_u64()
+    if first == last {
+        let covered = share * (1.0 - ((x0 + x1) * 0.5 - first.to_f32()))
+        change[row + first] += covered
+        change[row + first + 1] += share - covered
+        return
+    }
+    let per_pixel = share / (x1 - x0)
+    // `before` is the coverage already given to the pixels on the left.
+    let before: f32 = 0.0
+    let passed: f32 = 0.0
+    for col: u64 in first..last + 1 {
+        let from = std.num.max(x0, col.to_f32())
+        let to = std.num.min(x1, (col + 1).to_f32())
+        let here = per_pixel * (to - from)
+        let total = passed + here * (1.0 - ((from + to) * 0.5 - col.to_f32()))
+        change[row + col] += total - before
+        before = total
+        passed += here
+    }
+    change[row + last + 1] += share - before
+}

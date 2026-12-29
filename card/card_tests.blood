@@ -1,0 +1,183 @@
+namespace card
+
+fn bold() -> card.font.Font fails { std.Malformed } { card.font.Font.open(card.fonts.BOLD.to_vec())? }
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.0005 }
+
+test "widths and kerning match what fontTools reads from the same font" {
+    let f = bold()?
+    assert near(f.advance(f.glyph('A')?)?, 0.746582)
+    assert near(f.advance(f.glyph(0xf1)?)?, 0.622559)
+    assert near(f.kern(f.glyph('A')?, f.glyph('V')?)?, -0.079102)
+    assert near(f.kern(f.glyph('T')?, f.glyph('o')?)?, -0.078125)
+    assert near(f.kern(f.glyph('r')?, f.glyph('.')?)?, -0.0625)
+    assert near(f.kern(f.glyph('n')?, f.glyph('n')?)?, 0.0)
+}
+
+test "a character the font lacks is glyph 0" {
+    let f = bold()?
+    assert f.glyph(0x4e2d)? == 0
+    assert f.glyph(0x1f600)? == 0
+}
+
+test "accented letters have the shape of their base letter and more" {
+    let f = bold()?
+    let plain = card.path.Path.new()
+    f.outline(f.glyph('a')?, 0.0, 0.0, 40.0, mut plain)?
+    let accented = card.path.Path.new()
+    f.outline(f.glyph(0xe1)?, 0.0, 0.0, 40.0, mut accented)?
+    assert plain.lines.len() > 10
+    assert accented.lines.len() > plain.lines.len()
+}
+
+@timeout(ms: 60000)
+test "damaged fonts fail or draw something wrong, but never crash" (seed: u64) {
+    let r = seed * 7919 + 1
+    let drawn: u64 = 0
+    let refused: u64 = 0
+    for _round: u64 in 0..40 {
+        let data = card.fonts.REGULAR.to_vec()
+        for _i: u64 in 0..20 {
+            r = (r * 48271) % 2147483647
+            let at = r % data.len()
+            r = (r * 48271) % 2147483647
+            data[at] = (r % 256).to_u8()
+        }
+        if seed % 2 == 0 { data.truncate(r % data.len()) }
+        try {
+            let f = card.font.Font.open(data)?
+            let px: Vec<u32> = Vec.filled(200 * 60, redraw.rgb(0, 0, 0))
+            card.text.draw(f, mut px, redraw.Size { w: 200, h: 60 }, 4.0, 40.0, 30.0, "Aáñ gjQ&@", redraw.rgb(255, 255, 255))?
+            drawn += 1
+        } catch { std.Malformed { .. } => { refused += 1 } }
+    }
+    assert drawn + refused == 40
+}
+
+test "each pixel gets the share of it that the shape covers" {
+    let px: Vec<u32> = Vec.filled(16, redraw.rgb(0, 0, 0))
+    let p = card.path.Path.new()
+    // A rectangle from (0.5, 1) to (2, 2.25).
+    p.line(0.5, 1.0, 2.0, 1.0)
+    p.line(2.0, 1.0, 2.0, 2.25)
+    p.line(2.0, 2.25, 0.5, 2.25)
+    p.line(0.5, 2.25, 0.5, 1.0)
+    p.fill(mut px, redraw.Size { w: 4, h: 4 }, redraw.rgb(255, 255, 255))
+    let level = levels(px)
+    assert level == [0, 0, 0, 0, 128, 255, 0, 0, 32, 64, 0, 0, 0, 0, 0, 0]
+}
+
+/// Red of each pixel, rounded so that blending by one step more or less is the same.
+fn levels(px: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in px {
+        let v = c & 255
+        out.push(if v > 250 { 255 } else { (v + 2) / 4 * 4 })
+    }
+    out
+}
+
+test "a shape partly or fully outside the canvas is safe" {
+    let px: Vec<u32> = Vec.filled(16, redraw.rgb(0, 0, 0))
+    let f = bold()?
+    let s = redraw.Size { w: 4, h: 4 }
+    for x in [-300.0f32, -10.0, 2.0, 500.0] { card.text.draw(f, mut px, s, x, 3.0, 40.0, "Word", redraw.rgb(255, 255, 255))? }
+    assert px.len() == 16
+}
+
+test "lines never go past the width, and no word is lost" {
+    let f = bold()?
+    let lines = card.text.wrap(f, "one  two\nthree four five six", 20.0, 90.0)?
+    let all = ""
+    for line in lines {
+        assert card.text.measure(f, line, 20.0)? <= 90.0
+        all = if all.is_empty() { line.clone() } else { "$all $line" }
+    }
+    assert lines.len() > 1
+    assert all == "one two three four five six"
+}
+
+test "a word wider than the line is cut" {
+    let f = bold()?
+    let lines = card.text.wrap(f, "Donaudampfschifffahrt", 20.0, 80.0)?
+    assert lines.len() > 1
+    for line in lines { assert card.text.measure(f, line, 20.0)? <= 80.0 }
+}
+
+test "long text gets smaller, and then ends in an ellipsis after a whole word" {
+    let f = bold()?
+    let room = card.text.Room { width: 300.0, height: 100.0, lines: 2, spacing: 1.2 }
+    let short = card.text.fit(f, "Short", [40.0, 20.0], room)?
+    assert short.size == 40.0
+    let middle = card.text.fit(f, "A title that needs smaller letters here", [40.0, 20.0], room)?
+    assert middle.size == 20.0
+    assert middle.lines.len() == 2
+    let long = card.text.fit(f, "word word word word word word word word word word word word word word word", [40.0, 20.0], room)?
+    assert long.lines.len() == 2
+    assert long.lines[1].ends_with("word…")
+    assert card.text.measure(f, long.lines[1], 20.0)? <= 300.0
+}
+
+test "text is white on dark colors and dark on light ones" {
+    assert readable(redraw.rgb(20, 22, 31)) == redraw.rgb(255, 255, 255)
+    assert readable(redraw.rgb(255, 204, 51)) == redraw.rgb(20, 20, 24)
+}
+
+test "colors" {
+    assert color("#fff")? == redraw.rgb(255, 255, 255)
+    assert color("1a2B3c")? == redraw.rgb(26, 43, 60)
+    for bad in ["", "#", "#12", "#12345", "#1234567", "red", "#ggg", "#+12"] {
+        let refused = try { let _c = color(bad)?; false } catch { Problem { .. } => true }
+        assert refused
+    }
+}
+
+fn options(args: Vec<str>) -> Options fails { cli.Usage } { cli.parse<Options>(args)? }
+
+test "makes a PNG of the size asked, with a logo and a photo" {
+    provide { std.sys.MemFs } {
+        // A 2x2 picture: red, half transparent green, blue and nothing.
+        let dots: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0]
+        std.sys.Fs.write("dots.png", image.png_encode(image.Image { w: 2, h: 2, pixels: dots })?)?
+        make(options(["--title", "Hola", "--logo", "dots.png", "--photo", "dots.png", "--width", "400", "--height", "210", "--out", "out.png"])?)?
+        let made = image.decode(std.sys.Fs.read("out.png")?, image.Caps.default())?
+        assert made.w == 400
+        assert made.h == 210
+        // The bar at the bottom has the accent color.
+        let last = made.pixels.len() - 4
+        assert made.pixels[last] == 0xe5
+        assert made.pixels[last + 1] == 0x48
+        assert made.pixels[last + 2] == 0x4d
+    }
+}
+
+test "says what is wrong, and saves nothing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("notes.txt", std.bytes.of_str("not a picture"))?
+        let cases: Vec<(Vec<str>, str)> = [
+            (["--title", "x", "--logo", "missing.png"], "could not read missing.png")
+            (["--title", "x", "--photo", "notes.txt"], "notes.txt is not a picture this command can read (PNG, JPEG, WebP, GIF or BMP)")
+            (["--title", "x", "--title-font", "notes.txt"], "notes.txt is not a TrueType font (.ttf)")
+            (["--title", "x", "--width", "10"], "width and height go from 200 to 4096 pixels")
+        ]
+        for case in cases {
+            let said = try { make(options(case.0.clone())?)?; "" } catch {
+                Problem { message } => message,
+                cli.Usage { .. } => "another error",
+            }
+            assert said == case.1
+            assert !std.sys.Fs.exists("card.png")?
+        }
+    }
+}
+
+test "odd sizes and empty text still make a card" {
+    let fonts = Fonts { regular: card.font.Font.open(card.fonts.REGULAR.to_vec())?, bold: bold()? }
+    let sizes: [(u32, u32); 3] = [(200, 200), (4096, 200), (200, 4096)]
+    for size in sizes {
+        let c = Card { title: "Una tarjeta rara", subtitle: "Con texto", site: "Sitio", background: 0xff000000, accent: 0xffffffff, w: size.0, h: size.1 }
+        assert render(c, fonts)?.len() == size.0.to_u64() * size.1.to_u64()
+    }
+    let none = Card { title: "", background: 0xff000000, accent: 0xffffffff }
+    assert render(none, fonts)?.len() == 1200 * 630
+}

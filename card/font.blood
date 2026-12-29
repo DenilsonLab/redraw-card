@@ -1,0 +1,379 @@
+/// Reads TrueType fonts: which shape each letter has, how wide it is, and how close two letters sit.
+/// Every read is checked, so a damaged file fails instead of reading out of place.
+namespace card.font
+
+pub struct Font {
+    data: Vec<u8>
+    /// Units per em: coordinates in the file are fractions of this.
+    units: f32
+    /// Height of the tallest letters over the baseline, as a fraction of the size.
+    ascent: f32
+    cap_height: f32
+    glyf: u64
+    loca: u64
+    long_loca: bool
+    hmtx: u64
+    /// Glyphs with their own width. The rest repeat the last one.
+    widths: u64
+    glyphs: u64
+    cmap: u64
+    /// Offsets of the kerning tables of GPOS.
+    pairs: Vec<u64>
+}
+
+fn u8_at(d: [u8], at: u64) -> u64 fails { std.Malformed } {
+    if at >= d.len { fail std.Malformed { at: at } }
+    d[at].to_u64()
+}
+
+fn u16_at(d: [u8], at: u64) -> u64 fails { std.Malformed } {
+    if at + 2 > d.len { fail std.Malformed { at: at } }
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+fn i16_at(d: [u8], at: u64) -> i64 fails { std.Malformed } {
+    let v = u16_at(d, at)?.to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+fn u32_at(d: [u8], at: u64) -> u64 fails { std.Malformed } { (u16_at(d, at)? << 16) | u16_at(d, at + 2)? }
+
+/// Where a table starts, by the four letters of its name.
+fn table(d: [u8], name: str) -> Option<u64> fails { std.Malformed } {
+    let wanted = u32_at(std.bytes.of_str(name), 0)?
+    for i: u64 in 0..u16_at(d, 4)? {
+        let entry = 12 + i * 16
+        if u32_at(d, entry)? == wanted { return .Some(u32_at(d, entry + 8)?) }
+    }
+    .None
+}
+
+fn required(d: [u8], name: str) -> u64 fails { std.Malformed } {
+    let .Some(at) = table(d, name)? else { fail std.Malformed { at: 0 } }
+    at
+}
+
+pub fn Font.open(move data: Vec<u8>) -> Font fails { std.Malformed } {
+    let head = required(data, "head")?
+    let hhea = required(data, "hhea")?
+    let units = u16_at(data, head + 18)?
+    let widths = u16_at(data, hhea + 34)?
+    if units == 0 || widths == 0 { fail std.Malformed { at: head } }
+    let scale = units.to_f32()
+    let ascent = i16_at(data, hhea + 4)?.to_f32() / scale
+    let cap_height: f32 = 0.7
+    if table(data, "OS/2")? is .Some(os2) {
+        // Only version 2 and later say how tall capitals are.
+        if u16_at(data, os2)? >= 2 { cap_height = i16_at(data, os2 + 88)?.to_f32() / scale }
+    }
+    let glyf = required(data, "glyf")?
+    let loca = required(data, "loca")?
+    let hmtx = required(data, "hmtx")?
+    let glyphs = u16_at(data, required(data, "maxp")? + 4)?
+    let long_loca = u16_at(data, head + 50)? != 0
+    let cmap = find_cmap(data)?
+    let pairs = find_pairs(data)?
+    Font {
+        data: data, units: scale, ascent: ascent, cap_height: cap_height, glyf: glyf, loca: loca
+        long_loca: long_loca, hmtx: hmtx, widths: widths, glyphs: glyphs, cmap: cmap, pairs: pairs
+    }
+}
+
+/// The Unicode table from character to glyph. Format 12 covers every character, and 4 the common ones.
+fn find_cmap(d: [u8]) -> u64 fails { std.Malformed } {
+    let cmap = required(d, "cmap")?
+    let best: u64 = 0
+    let best_format: u64 = 0
+    for i: u64 in 0..u16_at(d, cmap + 2)? {
+        let platform = u16_at(d, cmap + 4 + i * 8)?
+        let at = cmap + u32_at(d, cmap + 8 + i * 8)?
+        let format = u16_at(d, at)?
+        if (platform == 0 || platform == 3) && (format == 4 || format == 12) && format > best_format {
+            best = at
+            best_format = format
+        }
+    }
+    if best == 0 { fail std.Malformed { at: cmap } }
+    best
+}
+
+/// The glyph of a character, or 0 if the font doesn't have it.
+pub fn Font.glyph(f: Font, c: u32) -> u64 fails { std.Malformed } {
+    let d = f.data.view_of()
+    let code = c.to_u64()
+    if u16_at(d, f.cmap)? == 12 {
+        for i: u64 in 0..u32_at(d, f.cmap + 12)? {
+            let group = f.cmap + 16 + i * 12
+            if code <= u32_at(d, group + 4)? {
+                let first = u32_at(d, group)?
+                return if code >= first { u32_at(d, group + 8)? + (code - first) } else { 0 }
+            }
+        }
+        return 0
+    }
+    if code > 0xffff { return 0 }
+    let twice = u16_at(d, f.cmap + 6)?
+    let ends = f.cmap + 14
+    let starts = ends + twice + 2
+    for i: u64 in 0..twice / 2 {
+        if code > u16_at(d, ends + i * 2)? { continue }
+        let first = u16_at(d, starts + i * 2)?
+        if code < first { return 0 }
+        let delta = u16_at(d, starts + twice + i * 2)?
+        let offset_at = starts + twice * 2 + i * 2
+        let offset = u16_at(d, offset_at)?
+        if offset == 0 { return (code + delta) & 0xffff }
+        let glyph = u16_at(d, offset_at + offset + (code - first) * 2)?
+        return if glyph == 0 { 0 } else { (glyph + delta) & 0xffff }
+    }
+    0
+}
+
+/// How far to move after a glyph, as a fraction of the size.
+pub fn Font.advance(f: Font, glyph: u64) -> f32 fails { std.Malformed } {
+    let i = std.num.min(glyph, f.widths - 1)
+    u16_at(f.data, f.hmtx + i * 4)?.to_f32() / f.units
+}
+
+/// Finds the pair tables that the "kern" feature of GPOS uses.
+fn find_pairs(d: [u8]) -> Vec<u64> fails { std.Malformed } {
+    let out: Vec<u64> = []
+    let .Some(gpos) = table(d, "GPOS")? else { return out }
+    let features = gpos + u16_at(d, gpos + 6)?
+    let lookups = gpos + u16_at(d, gpos + 8)?
+    let seen: Vec<u64> = []
+    for i: u64 in 0..u16_at(d, features)? {
+        let record = features + 2 + i * 6
+        if u32_at(d, record)? != 0x6b65726e { continue }
+        let feature = features + u16_at(d, record + 4)?
+        for j: u64 in 0..u16_at(d, feature + 2)? {
+            let index = u16_at(d, feature + 4 + j * 2)?
+            if seen.contains(index) { continue }
+            seen.push(index)
+            let lookup = lookups + u16_at(d, lookups + 2 + index * 2)?
+            let kind = u16_at(d, lookup)?
+            for k: u64 in 0..u16_at(d, lookup + 4)? {
+                let sub = lookup + u16_at(d, lookup + 6 + k * 2)?
+                if kind == 2 { out.push(sub) }
+                // Kind 9 points to a table that is further away.
+                if kind == 9 && u16_at(d, sub + 2)? == 2 { out.push(sub + u32_at(d, sub + 4)?) }
+            }
+        }
+    }
+    out
+}
+
+/// Position of a glyph in a coverage table.
+fn covered(d: [u8], at: u64, glyph: u64) -> Option<u64> fails { std.Malformed } {
+    let count = u16_at(d, at + 2)?
+    if u16_at(d, at)? == 1 {
+        for i: u64 in 0..count {
+            if u16_at(d, at + 4 + i * 2)? == glyph { return .Some(i) }
+        }
+        return .None
+    }
+    for i: u64 in 0..count {
+        let range = at + 4 + i * 6
+        let first = u16_at(d, range)?
+        if glyph >= first && glyph <= u16_at(d, range + 2)? { return .Some(u16_at(d, range + 4)? + (glyph - first)) }
+    }
+    .None
+}
+
+/// Glyphs that are kerned alike share a class.
+fn class_of(d: [u8], at: u64, glyph: u64) -> u64 fails { std.Malformed } {
+    if u16_at(d, at)? == 1 {
+        let first = u16_at(d, at + 2)?
+        if glyph < first || glyph - first >= u16_at(d, at + 4)? { return 0 }
+        return u16_at(d, at + 6 + (glyph - first) * 2)?
+    }
+    for i: u64 in 0..u16_at(d, at + 2)? {
+        let range = at + 4 + i * 6
+        if glyph >= u16_at(d, range)? && glyph <= u16_at(d, range + 2)? { return u16_at(d, range + 4)? }
+    }
+    0
+}
+
+/// Extra space between two glyphs, usually negative, as a fraction of the size.
+pub fn Font.kern(f: Font, left: u64, right: u64) -> f32 fails { std.Malformed } {
+    let d = f.data.view_of()
+    for at in f.pairs {
+        let .Some(index) = covered(d, at + u16_at(d, at + 2)?, left)? else { continue }
+        let first = u16_at(d, at + 4)?
+        let second = u16_at(d, at + 6)?
+        // Each bit is one number of 2 bytes. Bit 4 is the one that moves the next letter.
+        if first & 4 == 0 { continue }
+        let skip = (first & 3).popcount() * 2
+        let size = ((first & 255).popcount() + (second & 255).popcount()) * 2
+        if u16_at(d, at)? == 1 {
+            let set = at + u16_at(d, at + 10 + index * 2)?
+            for i: u64 in 0..u16_at(d, set)? {
+                let pair = set + 2 + i * (2 + size)
+                if u16_at(d, pair)? == right { return i16_at(d, pair + 2 + skip)?.to_f32() / f.units }
+            }
+        } else {
+            let a = class_of(d, at + u16_at(d, at + 8)?, left)?
+            let b = class_of(d, at + u16_at(d, at + 10)?, right)?
+            let columns = u16_at(d, at + 14)?
+            return i16_at(d, at + 16 + (a * columns + b) * size + skip)?.to_f32() / f.units
+        }
+    }
+    0.0
+}
+
+/// How to place a glyph: a 2x2 matrix and a shift.
+@derive(Copy)
+pub struct Place { a: f32, b: f32, c: f32, d: f32, x: f32, y: f32 }
+
+fn Place.apply(p: Place, x: f32, y: f32) -> (f32, f32) { (p.a * x + p.c * y + p.x, p.b * x + p.d * y + p.y) }
+
+/// Adds the outline of a glyph to `path`, with its origin at (x, y) and y growing down.
+pub fn Font.outline(f: Font, glyph: u64, x: f32, y: f32, size: f32, mut path: card.path.Path) fails { std.Malformed } {
+    let scale = size / f.units
+    trace(f, glyph, Place { a: scale, b: 0.0, c: 0.0, d: -scale, x: x, y: y }, 0, mut path)?
+}
+
+fn trace(f: Font, glyph: u64, place: Place, depth: u32, mut path: card.path.Path) fails { std.Malformed } {
+    let d = f.data.view_of()
+    if glyph >= f.glyphs { return }
+    let start = if f.long_loca { u32_at(d, f.loca + glyph * 4)? } else { u16_at(d, f.loca + glyph * 2)? * 2 }
+    let end = if f.long_loca { u32_at(d, f.loca + glyph * 4 + 4)? } else { u16_at(d, f.loca + glyph * 2 + 2)? * 2 }
+    if end <= start { return }
+    let at = f.glyf + start
+    let contours = i16_at(d, at)?
+    if contours >= 0 { trace_simple(d, at + 10, contours.to_u64(), place, mut path)? } else {
+        // Made of other glyphs, like most accented letters. The limit stops one that contains itself.
+        if depth > 5 { fail std.Malformed { at: at } }
+        trace_parts(f, at + 10, place, depth, mut path)?
+    }
+}
+
+fn trace_parts(f: Font, from: u64, place: Place, depth: u32, mut path: card.path.Path) fails { std.Malformed } {
+    let d = f.data.view_of()
+    let at = from
+    while true {
+        let flags = u16_at(d, at)?
+        let part = u16_at(d, at + 2)?
+        at += 4
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        if flags & 1 != 0 {
+            if flags & 2 != 0 { dx = i16_at(d, at)?.to_f32(); dy = i16_at(d, at + 2)?.to_f32() }
+            at += 4
+        } else {
+            if flags & 2 != 0 { dx = i8_at(d, at)?; dy = i8_at(d, at + 1)? }
+            at += 2
+        }
+        let a: f32 = 1.0
+        let b: f32 = 0.0
+        let c: f32 = 0.0
+        let e: f32 = 1.0
+        if flags & 8 != 0 {
+            a = fraction(d, at)?
+            e = a
+            at += 2
+        } else if flags & 64 != 0 {
+            a = fraction(d, at)?
+            e = fraction(d, at + 2)?
+            at += 4
+        } else if flags & 128 != 0 {
+            a = fraction(d, at)?
+            b = fraction(d, at + 2)?
+            c = fraction(d, at + 4)?
+            e = fraction(d, at + 6)?
+            at += 8
+        }
+        let shift = place.apply(dx, dy)
+        trace(f, part, Place {
+            a: place.a * a + place.c * b, b: place.b * a + place.d * b
+            c: place.a * c + place.c * e, d: place.b * c + place.d * e
+            x: shift.0, y: shift.1
+        }, depth + 1, mut path)?
+        if flags & 32 == 0 { return }
+    }
+}
+
+fn i8_at(d: [u8], at: u64) -> f32 fails { std.Malformed } {
+    let v = u8_at(d, at)?.to_i64()
+    (if v >= 128 { v - 256 } else { v }).to_f32()
+}
+
+/// A number from -2 to 2 with 14 bits of fraction.
+fn fraction(d: [u8], at: u64) -> f32 fails { std.Malformed } { i16_at(d, at)?.to_f32() / 16384.0 }
+
+@derive(Copy)
+struct Point { x: f32, y: f32, on: bool }
+
+fn trace_simple(d: [u8], from: u64, contours: u64, place: Place, mut path: card.path.Path) fails { std.Malformed } {
+    if contours == 0 { return }
+    let count = u16_at(d, from + (contours - 1) * 2)? + 1
+    let at = from + contours * 2
+    at += 2 + u16_at(d, at)?
+    let flags: Vec<u64> = Vec.with_capacity(count)
+    while flags.len() < count {
+        let flag = u8_at(d, at)?
+        at += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _i: u64 in 0..u8_at(d, at)? { flags.push(flag) }
+            at += 1
+        }
+    }
+    let points: Vec<Point> = Vec.with_capacity(count)
+    let x: i64 = 0
+    for i: u64 in 0..count {
+        x += step(d, mut at, flags[i], 2, 16)?
+        points.push(Point { x: x.to_f32(), y: 0.0, on: flags[i] & 1 != 0 })
+    }
+    let y: i64 = 0
+    for i: u64 in 0..count {
+        y += step(d, mut at, flags[i], 4, 32)?
+        let p = place.apply(points[i].x, y.to_f32())
+        points[i] = Point { x: p.0, y: p.1, on: points[i].on }
+    }
+    let first: u64 = 0
+    for c: u64 in 0..contours {
+        let next = u16_at(d, from + c * 2)? + 1
+        if next < first || next > count { fail std.Malformed { at: from } }
+        if next - first >= 2 { contour(points.view_of()[first..next], mut path) }
+        first = next
+    }
+}
+
+/// Reads how much a coordinate changes: one byte with its sign apart, two bytes, or nothing.
+fn step(d: [u8], mut at: u64, flag: u64, short: u64, same: u64) -> i64 fails { std.Malformed } {
+    if flag & short != 0 {
+        let v = u8_at(d, at)?.to_i64()
+        at += 1
+        return if flag & same != 0 { v } else { -v }
+    }
+    if flag & same != 0 { return 0 }
+    let v = i16_at(d, at)?
+    at += 2
+    v
+}
+
+fn halfway(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, on: true } }
+
+/// A closed shape. Points that are not `on` it bend the curve, and between two of those there is
+/// always one that is, which the file leaves out.
+fn contour(p: [Point], mut path: card.path.Path) {
+    let start = if p[0].on { p[0] } else if p[p.len - 1].on { p[p.len - 1] } else { halfway(p[0], p[p.len - 1]) }
+    let pen = start
+    let bend: Option<Point> = .None
+    for i: u64 in 0..p.len + 1 {
+        let next = if i < p.len { p[i] } else { start }
+        if next.on {
+            if bend is .Some(b) { path.curve(pen.x, pen.y, b.x, b.y, next.x, next.y) } else { path.line(pen.x, pen.y, next.x, next.y) }
+            pen = next
+            bend = .None
+        } else {
+            if bend is .Some(b) {
+                let middle = halfway(b, next)
+                path.curve(pen.x, pen.y, b.x, b.y, middle.x, middle.y)
+                pen = middle
+            }
+            bend = .Some(next)
+        }
+    }
+}

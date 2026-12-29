@@ -1,0 +1,133 @@
+/// Measures text, splits it into lines and draws it.
+namespace card.text
+
+/// Letters without a shape in the font use its placeholder box, so a missing one is noticed.
+pub fn measure(font: card.font.Font, words: str, size: f32) -> f32 fails { std.Malformed } {
+    let x: f32 = 0.0
+    let last: u64 = 0
+    for c: u32 in words.chars() {
+        let glyph = font.glyph(c)?
+        x += (font.kern(last, glyph)? + font.advance(glyph)?) * size
+        last = glyph
+    }
+    x
+}
+
+/// Draws one line of text starting at (x, y), where y is the line that letters rest on.
+pub fn draw(font: card.font.Font, mut px: [u32], s: redraw.Size, x: f32, y: f32, size: f32, words: str, color: u32) fails { std.Malformed } {
+    let path = card.path.Path.new()
+    let pen = x
+    let last: u64 = 0
+    for c: u32 in words.chars() {
+        let glyph = font.glyph(c)?
+        pen += font.kern(last, glyph)? * size
+        font.outline(glyph, pen, y, size, mut path)?
+        pen += font.advance(glyph)? * size
+        last = glyph
+    }
+    path.fill(mut px, s, color)
+}
+
+/// Splits text into lines of at most `width`. A word that doesn't fit in a line of its own is cut.
+pub fn wrap(font: card.font.Font, words: str, size: f32, width: f32) -> Vec<str> fails { std.Malformed } {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in split(words) {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if measure(font, longer, size)? <= width {
+            line = longer
+            continue
+        }
+        if !line.is_empty() { lines.push(line) }
+        line = ""
+        if measure(font, word, size)? <= width {
+            line = word.clone()
+            continue
+        }
+        for c: u32 in word.chars() {
+            let more = with_char(line, c)
+            if !line.is_empty() && measure(font, more, size)? > width {
+                lines.push(line)
+                line = with_char("", c)
+            } else { line = more }
+        }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+/// Text split into lines, at the size that fits.
+pub struct Block { lines: Vec<str>, size: f32 }
+
+/// The room a text has. `spacing` is the height of a line, as a multiple of the size of its letters.
+@derive(Copy)
+pub struct Room { width: f32, height: f32, lines: u64, spacing: f32 }
+
+/// Uses the largest of `sizes` that fits in the room. If none does, the text is cut and ends in an
+/// ellipsis. There is always at least one line.
+pub fn fit(font: card.font.Font, words: str, sizes: [f32], room: Room) -> Block fails { std.Malformed } {
+    let block = Block { lines: [], size: sizes[0] }
+    let most: u64 = 1
+    for size in sizes {
+        block = Block { lines: wrap(font, words, size, room.width)?, size: size }
+        most = std.num.clamp((room.height / (size * room.spacing)).to_u64(), 1, room.lines)
+        if block.lines.len() <= most { return balance(font, words, block, room.width)? }
+    }
+    block.lines.truncate(most)
+    block.lines[most - 1] = shorten(font, block.lines[most - 1], block.size, room.width)?
+    block
+}
+
+/// Evens out the lines, so the last one isn't a lonely word: finds the narrowest width that needs
+/// the same number of lines.
+fn balance(font: card.font.Font, words: str, block: Block, width: f32) -> Block fails { std.Malformed } {
+    let count = block.lines.len()
+    if count < 2 { return Block { lines: block.lines.clone(), size: block.size } }
+    let narrow = width * 0.5
+    let wide = width
+    for _i: u64 in 0..8 {
+        let middle = (narrow + wide) * 0.5
+        if wrap(font, words, block.size, middle)?.len() <= count { wide = middle } else { narrow = middle }
+    }
+    Block { lines: wrap(font, words, block.size, wide)?, size: block.size }
+}
+
+/// Drops the last words until an ellipsis fits, or letters if there is only one word.
+fn shorten(font: card.font.Font, line: str, size: f32, width: f32) -> str fails { std.Malformed } {
+    let short = line.clone()
+    while !short.is_empty() && measure(font, "$short…", size)? > width { short = without_last_word(short) }
+    if short.is_empty() {
+        short = line.clone()
+        while !short.is_empty() && measure(font, "$short…", size)? > width { short = without_last(short) }
+    }
+    "$short…"
+}
+
+/// Lines have single spaces, so the last one marks where the last word begins.
+fn without_last_word(line: str) -> str {
+    let short = without_last(line)
+    while !short.is_empty() && !short.ends_with(" ") { short = without_last(short) }
+    if short.is_empty() { short } else { without_last(short) }
+}
+
+/// Words, without the spaces, tabs or new lines between them.
+fn split(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c: u32 in text.chars() {
+        if c <= 32 {
+            if !word.is_empty() { out.push(word) }
+            word = ""
+        } else { word = with_char(word, c) }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+
+fn with_char(s: str, c: u32) -> str {
+    let out = s.clone()
+    out.push_scalar(c)
+    out
+}
+
+fn without_last(s: str) -> str { s[0..s.floor_char_boundary(s.len() - 1)].clone() }

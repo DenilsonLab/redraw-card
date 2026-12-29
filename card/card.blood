@@ -1,0 +1,145 @@
+/// The design: where each part of a card goes and how it adapts to its size and its colors.
+namespace card
+
+pub struct Card {
+    title: str
+    subtitle: str = ""
+    site: str = ""
+    background: u32
+    accent: u32
+    /// Without it, white or almost black, whichever reads better.
+    text: Option<u32> = .None
+    logo: Option<image.Image> = .None
+    /// Fills the card, darkened so the text can be read.
+    photo: Option<image.Image> = .None
+    w: u32 = 1200
+    h: u32 = 630
+}
+
+pub struct Fonts { regular: card.font.Font, bold: card.font.Font }
+
+/// Draws the card. Each pixel is a color of Redraw.
+pub fn render(c: Card, fonts: Fonts) -> Vec<u32> fails { std.Malformed, image.Error } {
+    let s = redraw.Size { w: c.w.to_i64(), h: c.h.to_i64() }
+    let px: Vec<u32> = Vec.filled(c.w.to_u64() * c.h.to_u64(), c.background)
+    let ground = c.background
+    if c.photo is .Some(photo) {
+        cover(mut px, s, photo)?
+        // Dark enough for white text to be read even over a white photo.
+        redraw.rect(mut px, s, 0, 0, s.w, s.h, redraw.rgba(0, 0, 0, 150))
+        ground = redraw.rgb(0, 0, 0)
+    }
+    let ink = c.text ?? readable(ground)
+    let quiet = (ink & 0xffffff) | (190 << 24)
+
+    // Every measure is a share of the card, so other sizes keep the proportions.
+    let unit = std.num.min(c.w.to_f32() / 1200.0, c.h.to_f32() / 630.0)
+    let margin = 80.0 * unit
+    let width = c.w.to_f32() - margin * 2.0
+    let bar = std.num.max((14.0 * unit).to_i64(), 2)
+    redraw.rect(mut px, s, 0, s.h - bar, s.w, bar, c.accent)
+
+    let top = 72.0 * unit
+    let badge = 72.0 * unit
+    let left = margin
+    if c.logo is .Some(logo) { left += place_logo(mut px, s, logo, margin, top, badge, width * 0.5)? + 24.0 * unit }
+    if !c.site.is_empty() {
+        let size = 32.0 * unit
+        let site = card.text.fit(fonts.bold, c.site, [size], card.text.Room { width: margin + width - left, height: badge, lines: 1, spacing: 1.0 })?
+        let y = top + (badge + size * fonts.bold.cap_height) * 0.5
+        for line in site.lines { card.text.draw(fonts.bold, mut px, s, left, y, size, line, ink)? }
+    }
+
+    // The rest is set from the bottom up: the subtitle first, and the title over it.
+    let y = c.h.to_f32() - bar.to_f32() - 64.0 * unit
+    if !c.subtitle.is_empty() {
+        let room = card.text.Room { width: width, height: y, lines: 2, spacing: 1.35 }
+        let block = card.text.fit(fonts.regular, c.subtitle, [34.0 * unit, 30.0 * unit], room)?
+        y = stack(fonts.regular, mut px, s, margin, y, block, room.spacing, quiet)? - 48.0 * unit
+    }
+    let header = if c.logo.is_some() || !c.site.is_empty() { top + badge + 24.0 * unit } else { top }
+    let room = card.text.Room { width: width, height: y - header, lines: 5, spacing: 1.14 }
+    let sizes = [84.0 * unit, 76.0 * unit, 68.0 * unit, 60.0 * unit, 52.0 * unit, 46.0 * unit]
+    let title = card.text.fit(fonts.bold, c.title, sizes, room)?
+    let _top = stack(fonts.bold, mut px, s, margin, y, title, room.spacing, ink)?
+    px
+}
+
+/// Draws lines so the last one rests on `bottom`. Returns where the first one starts.
+fn stack(font: card.font.Font, mut px: [u32], s: redraw.Size, x: f32, bottom: f32, block: card.text.Block, spacing: f32, color: u32) -> f32 fails { std.Malformed } {
+    let y = bottom
+    let count = block.lines.len()
+    for i: u64 in 0..count {
+        card.text.draw(font, mut px, s, x, y, block.size, block.lines[count - 1 - i], color)?
+        y -= block.size * spacing
+    }
+    y + block.size * (spacing - font.cap_height)
+}
+
+/// White or almost black, whichever has more contrast with `ground`.
+pub fn readable(ground: u32) -> u32 {
+    let light = luminance(ground)
+    if 1.05 / (light + 0.05) >= (light + 0.05) / 0.056 { redraw.rgb(255, 255, 255) } else { redraw.rgb(20, 20, 24) }
+}
+
+/// How bright a color looks, from 0 to 1, as WCAG defines it.
+fn luminance(c: u32) -> f32 {
+    linear(c & 255) * 0.2126 + linear((c >> 8) & 255) * 0.7152 + linear((c >> 16) & 255) * 0.0722
+}
+
+fn linear(channel: u32) -> f32 {
+    let v = channel.to_f32() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+/// Covers the card with a photo: scaled to fill it, and cut equally on both sides.
+fn cover(mut px: [u32], s: redraw.Size, photo: image.Image) fails { image.Error } {
+    let scale = std.num.max(s.w.to_f32() / photo.w.to_f32(), s.h.to_f32() / photo.h.to_f32())
+    let w = std.num.max((photo.w.to_f32() * scale + 0.5).to_i64(), s.w)
+    let h = std.num.max((photo.h.to_f32() * scale + 0.5).to_i64(), s.h)
+    paste(mut px, s, photo, (s.w - w) / 2, (s.h - h) / 2, w, h)?
+}
+
+/// Draws the logo as tall as `side`, or less if it would be wider than `most`. Returns its width.
+fn place_logo(mut px: [u32], s: redraw.Size, logo: image.Image, x: f32, y: f32, side: f32, most: f32) -> f32 fails { image.Error } {
+    let scale = std.num.min(side / logo.h.to_f32(), most / logo.w.to_f32())
+    let w = std.num.max((logo.w.to_f32() * scale + 0.5).to_i64(), 1)
+    let h = std.num.max((logo.h.to_f32() * scale + 0.5).to_i64(), 1)
+    paste(mut px, s, logo, x.to_i64(), (y + (side - h.to_f32()) * 0.5).to_i64(), w, h)?
+    w.to_f32()
+}
+
+/// Draws a picture at another size.
+fn paste(mut px: [u32], s: redraw.Size, picture: image.Image, x: i64, y: i64, w: i64, h: i64) fails { image.Error } {
+    let fitted = image.resize(picture, w.to_u32(), h.to_u32())?
+    let colors = to_colors(fitted.pixels)
+    // Redraw expects each color already multiplied by its transparency.
+    redraw.premultiply(mut colors)
+    let part = redraw.Part { stride: w, x: 0, y: 0, w: w, h: h }
+    redraw.image(mut px, s, x, y, colors, part, redraw.Look { blend: .Mix, flip_x: false, flip_y: false, opacity: 255 })
+}
+
+fn to_colors(bytes: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(bytes.len / 4)
+    for i: u64 in 0..bytes.len / 4 {
+        let at = i * 4
+        out.push(bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24))
+    }
+    out
+}
+
+fn from_colors(colors: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(colors.len * 4)
+    for c in colors {
+        out.push((c & 255).to_u8())
+        out.push(((c >> 8) & 255).to_u8())
+        out.push(((c >> 16) & 255).to_u8())
+        out.push((c >> 24).to_u8())
+    }
+    out
+}
+
+/// A drawn card as a PNG file.
+pub fn to_png(px: [u32], w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    image.png_encode(image.Image { w: w, h: h, pixels: from_colors(px) })?
+}

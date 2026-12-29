@@ -1,0 +1,11 @@
+/// Makes the picture that appears when a link is shared, without a browser.
+Package {
+    name: "card"
+    version: "0.1.0"
+    entry: "card.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "image", source: .Blood, caps: [] }
+        Dep { name: "redraw", source: .Git { url: "https://github.com/DenilsonLab/redraw.git", rev: "093574eb5741ca9d9b0a67ea0733019af8d4a7cf", path: "redraw" }, caps: [] }
+    ]
+}

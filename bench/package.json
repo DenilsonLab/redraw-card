@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@expo-google-fonts/inter": "0.4.3",
+    "@resvg/resvg-js": "2.6.2",
+    "playwright": "1.63.0",
+    "satori": "0.67.2"
+  }
+}

@@ -1,0 +1,22 @@
+/// `blood bench`: how long a card takes once the program is running, without reading or saving files.
+namespace card.bench
+
+pub fn bench_card(mut b: std.perf.Bencher) -> u64 {
+    let total: u64 = 0
+    while b.step() { total += try { one()? } catch { std.Malformed { .. } => 0, image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => 0 } }
+    total
+}
+
+fn one() -> u64 fails { std.Malformed, image.Error } {
+    let fonts = card.Fonts {
+        regular: card.font.Font.open(card.fonts.REGULAR.to_vec())?
+        bold: card.font.Font.open(card.fonts.BOLD.to_vec())?
+    }
+    let c = card.Card {
+        title: "Cómo pinté 4.000 sprites sin usar la tarjeta gráfica"
+        subtitle: "Lo que aprendí al escribir una librería de dibujo 2D en Blood, un lenguaje nuevo."
+        site: "Redraw", background: redraw.rgb(20, 22, 31), accent: redraw.rgb(229, 72, 77)
+        logo: .Some(image.Image { w: 256, h: 256, pixels: Vec.filled(256 * 256 * 4, 200) })
+    }
+    card.to_png(card.render(c, fonts)?, 1200, 630)?.len()
+}

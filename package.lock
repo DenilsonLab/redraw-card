@@ -1,0 +1,21 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "image"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:6761a7d96cb23baeb6328b6fc69d577be5712f369ebddf77a76d3f1429a50621"
+      path: "pkg/image"
+    }
+    LockedDep {
+      name: "redraw"
+      url: "https://github.com/DenilsonLab/redraw.git"
+      version: "0.4.0"
+      commit: "093574eb5741ca9d9b0a67ea0733019af8d4a7cf"
+      hash: "blake3:12184e5b3cb8f81f7363ccf5c24f8ef2244cac2baee00d91e763aa8d6d14f633"
+      path: "redraw"
+    }
+  ]
+}
