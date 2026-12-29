@@ -1,0 +1,104 @@
+# Builds and tests the program on each system. A tag like v0.1.0 also publishes the downloads.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD: 0.0.26
+  # Works on any 64-bit PC, not only those with AVX2.
+  BLOOD_CPU: generic
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu available, so the program also starts on older systems.
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: linux-arm64, os: ubuntu-22.04-arm }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: windows-x64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://blood-lang.org/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
+          "$HOME\.blood\bin" >> $env:GITHUB_PATH
+
+      - name: Check and test
+        shell: bash
+        run: |
+          blood --version
+          blood lint
+          blood test
+
+      - name: Build and try it
+        shell: bash
+        run: |
+          mkdir -p "redraw-card" out
+          exe=redraw-card/redraw-card
+          if [ "$RUNNER_OS" = Windows ]; then exe=$exe.exe; fi
+          blood build card.main --release -o "$exe"
+          "$exe" --title "¿Funciona en $RUNNER_OS?" --logo docs/examples/logo.png --out out/try-${{ matrix.name }}.png
+          ls -l "$exe" out
+          cp README.md README.es.md LICENSE redraw-card/
+          cp fonts/OFL.txt redraw-card/OFL.txt
+
+      - name: Pack
+        if: runner.os != 'Windows'
+        run: tar -czf "out/redraw-card-${{ matrix.name }}.tar.gz" redraw-card
+
+      - name: Pack (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive redraw-card "out/redraw-card-${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: out/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The version the program reports has to be the one in the tag.
+          grep -q "VERSION: str = \"${GITHUB_REF_NAME#v}\"" card/main.blood
+          cd out
+          rm try-*.png
+          sha256sum redraw-card-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "redraw-card ${GITHUB_REF_NAME#v}" --generate-notes
