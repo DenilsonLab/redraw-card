@@ -44,12 +44,13 @@ jobs:
         run: |
           Invoke-WebRequest https://blood-lang.org/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
           & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
-          "$HOME\.blood\bin" >> $env:GITHUB_PATH
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
 
       - name: Check and test
         shell: bash
         run: |
           blood --version
+          blood pkg fetch
           blood lint
           blood test
 
