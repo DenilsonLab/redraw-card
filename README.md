@@ -43,7 +43,7 @@ To call it just `redraw-card`, as in the examples below, move the program to a f
 
 **If your system blocks it:** the program isn't signed, so Windows or macOS may warn you when you download it with the browser. On Windows, choose "More info" and then "Run anyway". On a Mac, run `xattr -d com.apple.quarantine redraw-card/redraw-card`, or download it with `curl`. To check that a file is the original, compare it with `SHA256SUMS.txt` on the [release page](https://github.com/DenilsonLab/redraw-card/releases/latest).
 
-Each download is [built and tested by GitHub](.github/workflows/release.yml) from this code. The Linux ones need glibc 2.34 or later, as in Ubuntu 22.04 or Debian 12; Alpine is not supported. There is no download for Macs with Intel.
+Each download is [built and tested by GitHub](.github/workflows/release.yml) from this code. The Linux ones need glibc 2.34 or later, as in Ubuntu 22.04 or Debian 12; Alpine is not supported. The Mac one needs macOS 15 or later, and there is none for Macs with Intel.
 
 ### Build it yourself
 

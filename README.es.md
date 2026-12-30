@@ -43,7 +43,7 @@ Para escribir solo `redraw-card`, como en los ejemplos de abajo, mueve el progra
 
 **Si tu sistema lo bloquea:** el programa no está firmado, así que Windows o macOS pueden avisarte si lo descargas con el navegador. En Windows, elige "Más información" y luego "Ejecutar de todas formas". En Mac, ejecuta `xattr -d com.apple.quarantine redraw-card/redraw-card`, o descárgalo con `curl`. Para comprobar que un archivo es el original, compáralo con `SHA256SUMS.txt` en la [página de la versión](https://github.com/DenilsonLab/redraw-card/releases/latest).
 
-[GitHub compila y prueba](.github/workflows/release.yml) cada descarga a partir de este código. Las de Linux necesitan glibc 2.34 o posterior, como en Ubuntu 22.04 o Debian 12; no funcionan en Alpine. No hay descarga para Mac con Intel.
+[GitHub compila y prueba](.github/workflows/release.yml) cada descarga a partir de este código. Las de Linux necesitan glibc 2.34 o posterior, como en Ubuntu 22.04 o Debian 12; no funcionan en Alpine. La de Mac necesita macOS 15 o posterior, y no hay para Mac con Intel.
 
 ### Compilarlo tú
 
