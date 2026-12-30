@@ -1,4 +1,5 @@
 # Builds and tests the program on each system. A tag like v0.1.0 also publishes the downloads.
+# To add them to a release that already exists, run it by hand and give the tag.
 name: Build
 
 on:
@@ -6,6 +7,11 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release that gets the downloads, like v0.1.0
+        required: true
 
 permissions:
   contents: read
@@ -14,6 +20,7 @@ env:
   BLOOD: 0.0.26
   # Works on any 64-bit PC, not only those with AVX2.
   BLOOD_CPU: generic
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -30,6 +37,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
 
       - name: Install Blood
         if: runner.os != 'Windows'
@@ -81,13 +90,17 @@ jobs:
           path: out/
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Also if a system fails, since GitHub sometimes has no Mac free: the rest is published, and
+    # running the failed jobs again adds the one that is missing.
+    if: always() && (inputs.tag || startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
       - uses: actions/download-artifact@v8
         with:
           path: out
@@ -97,12 +110,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The version the program reports has to be the one in the tag.
-          grep -q "VERSION: str = \"${GITHUB_REF_NAME#v}\"" card/main.blood
+          grep -q "VERSION: str = \"${TAG#v}\"" card/main.blood
           cd out
           rm try-*.png
           sha256sum redraw-card-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
           # A release made on the website already exists, and only lacks the files.
-          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "redraw-card ${GITHUB_REF_NAME#v}" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" * --clobber
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "redraw-card ${TAG#v}" --generate-notes
+          gh release upload "$TAG" * --clobber
